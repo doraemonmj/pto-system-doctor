@@ -17,6 +17,7 @@ from modules.alert.feishu import (
 from modules.alert.queue import enqueue, pending_count
 from modules.alert.worker import process_one
 from modules.common import DoctorError, RuntimePaths, parse_data_config
+from modules.resource.cli import known_task
 from modules.resource.collectors import (
     FDMetrics,
     HostSnapshot,
@@ -27,9 +28,11 @@ from modules.resource.collectors import (
     collect_host,
     counter_rates,
     read_meminfo,
+    read_running_tasks,
 )
 from modules.resource.config import DEFAULTS, load_settings
 from modules.resource.daemon import default_state, iteration, rate_limit_allows
+from modules.resource.exemptions import load_leases, save_leases
 from modules.resource.policy import evaluate, select_victim
 from modules.resource.taskqueue import (
     MAINTENANCE_REASON_NOTICE,
@@ -122,6 +125,32 @@ def fake_process(
 
 
 class ResourceTests(unittest.TestCase):
+    def test_mixed_queue_ids_in_process_attribution_and_leases(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime, configured = settings(root)
+            proc = make_proc(root)
+            state = configured.taskqueue_state_dir
+            running = state / "running"
+            running.mkdir(parents=True)
+            valid = ("task_20261229_115959_42", "1229_0abcde99", "1229_0abcde98")
+            invalid = ("0abcde99", "1229_0abcde9", "1229_0ABCDE99", "1229_0abcde99.env")
+            for pid, task_id in enumerate(valid + invalid, start=101):
+                (running / task_id).write_text("SUBMIT_USER=alice\n")
+                self.assertEqual(known_task(configured, task_id), task_id in valid)
+                # No leader in the queue record. Only the exact marker can bind a PID.
+                fake_process(proc, pid, pid, task_id, anon_kib=100, file_kib=0)
+            fake_process(proc, 201, 201, "1229_0abcde99", anon_kib=200, file_kib=0)
+            (proc / "201/environ").write_bytes(b"TASKQUEUE_TASK_ID=1229_0abcde99\xff\0")
+            tasks = attribute_tasks(read_running_tasks(state), proc)
+            self.assertEqual(
+                {task.task_id: task.pids for task in tasks},
+                {task_id: (pid,) for pid, task_id in enumerate(valid, start=101)},
+            )
+            leases = {task_id: {"expires_at": 100} for task_id in valid + invalid}
+            save_leases(runtime.state_dir, leases)
+            self.assertCountEqual(load_leases(runtime.state_dir, now=50), valid)
+
     def test_resource_maintenance_reason_is_explicit_and_recoverable(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
