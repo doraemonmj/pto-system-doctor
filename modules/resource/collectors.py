@@ -9,7 +9,7 @@ from typing import Any
 from modules.common import DoctorError
 
 
-TASK_ID_RE = re.compile(r"^task_[0-9][0-9_]*$")
+TASK_ID_RE = re.compile(r"(?:task_[0-9][0-9_]*|[0-9]{4}_[0-9a-f]{8})")
 
 
 def read_numeric_file(path: Path) -> int | None:
@@ -346,7 +346,7 @@ def task_marker(proc_root: Path, pid: int) -> str | None:
         return None
     for item in data.split(b"\0"):
         if item.startswith(b"TASKQUEUE_TASK_ID="):
-            value = item.split(b"=", 1)[1].decode("ascii", errors="ignore")
+            value = item.split(b"=", 1)[1].decode("ascii", errors="replace")
             return value if TASK_ID_RE.fullmatch(value) else None
     return None
 
